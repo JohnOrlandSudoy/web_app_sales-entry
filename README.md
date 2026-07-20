@@ -37,6 +37,27 @@ Data is stored in **browser localStorage** (`se_web_v1_*`).
 4. **Email** (master PIN) — preview pending invoice → send (CSV + mailto if no `/api/send-invoice`)  
 5. **Settings** (master PIN) — Invoice / People / Device tabs  
 
+## Deploy on Vercel
+
+The app lives in **`webapp_salesEntry/`** (not the repo root). A 404 usually means Vercel built the wrong folder.
+
+### Option A — Root Directory (recommended)
+
+1. Vercel → Project → **Settings → General → Root Directory**
+2. Set to: `webapp_salesEntry`
+3. Framework: **Vite**
+4. Build Command: `npm run build`
+5. Output Directory: `dist`
+6. **Redeploy**
+
+### Option B — Deploy whole repo
+
+Root `vercel.json` already points install/build/output to `webapp_salesEntry`. Push and redeploy.
+
+### After deploy
+
+Open the new deployment URL (hard refresh). Default PINs: system `1234`, master `9999`.
+
 ## Barcode scanner (USB / Bluetooth)
 
 Most handheld scanners work as a **keyboard**: they type the code then press Enter.
