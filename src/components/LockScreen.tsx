@@ -1,11 +1,12 @@
 import { PinGate } from './Keypad';
 
 interface Props {
-  systemPin: string;
   onUnlock: () => void;
+  onVerify: (pin: string) => boolean | Promise<boolean>;
+  storeName?: string;
 }
 
-export default function LockScreen({ systemPin, onUnlock }: Props) {
+export default function LockScreen({ onUnlock, onVerify, storeName }: Props) {
   return (
     <div className="relative flex h-full min-h-[100dvh] flex-col items-center justify-center overflow-hidden px-4">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(34,211,238,0.12),_transparent_55%)]" />
@@ -14,10 +15,17 @@ export default function LockScreen({ systemPin, onUnlock }: Props) {
         <h1 className="font-display mt-2 text-4xl font-extrabold tracking-tight text-white sm:text-5xl">
           Sales<span className="text-cyan">Entry</span>
         </h1>
-        <p className="mt-2 text-sm text-mist">Enter system PIN to continue</p>
+        {storeName && <p className="mt-2 text-sm text-mint">{storeName}</p>}
+        <p className="mt-1 text-sm text-mist">Enter system PIN to continue</p>
       </div>
       <div className="relative z-10 w-full max-w-sm">
-        <PinGate title="Unlock" subtitle="System PIN" expected={systemPin} onSuccess={onUnlock} embedded />
+        <PinGate
+          title="Unlock"
+          subtitle="System PIN"
+          onVerify={onVerify}
+          onSuccess={onUnlock}
+          embedded
+        />
       </div>
     </div>
   );

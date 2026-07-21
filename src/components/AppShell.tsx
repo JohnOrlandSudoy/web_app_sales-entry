@@ -6,6 +6,8 @@ import {
   Settings,
   Mail,
   CalendarDays,
+  LogOut,
+  Store,
 } from 'lucide-react';
 import type { Screen } from '../types';
 
@@ -17,6 +19,8 @@ interface Props {
   onDateChange: (d: string) => void;
   onToday: () => void;
   storeLabel?: string;
+  onSwitchStore?: () => void;
+  onSignOut?: () => void;
   children: ReactNode;
 }
 
@@ -34,6 +38,8 @@ export default function AppShell({
   onDateChange,
   onToday,
   storeLabel,
+  onSwitchStore,
+  onSignOut,
   children,
 }: Props) {
   return (
@@ -80,6 +86,26 @@ export default function AppShell({
             <Settings size={18} />
             Settings
           </button>
+          {onSwitchStore && (
+            <button
+              type="button"
+              onClick={onSwitchStore}
+              className="mt-auto flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-mist hover:bg-panel-2 hover:text-white"
+            >
+              <Store size={18} />
+              Switch store
+            </button>
+          )}
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold text-coral hover:bg-coral/10"
+            >
+              <LogOut size={18} />
+              Sign out
+            </button>
+          )}
         </nav>
       </aside>
 

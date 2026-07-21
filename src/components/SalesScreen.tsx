@@ -3,7 +3,6 @@ import { Pencil, Trash2, Send, AlertTriangle, ScanBarcode } from 'lucide-react';
 import type { Employee, SalesEntry, SalesItem } from '../types';
 import { genId, padBarcode, getWeekKey } from '../lib/storage';
 import { useHidBarcodeScanner } from '../hooks/useHidBarcodeScanner';
-import Keypad from './Keypad';
 
 interface Props {
   employees: Employee[];
@@ -13,12 +12,25 @@ interface Props {
   selectedDate: string;
   isSent: boolean;
   onSubmit: (entry: SalesEntry) => void;
+  initialBarcode?: string | null;
+  onInitialBarcodeConsumed?: () => void;
 }
 
-type Field = 'barcode' | 'price' | 'confirm';
+const DISCOUNTS = [0, 10, 20] as const;
 
 const peso = (n: number) =>
   `₱${n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+function normalizeBarcode(code: string): string {
+  const digits = code.replace(/\D/g, '');
+  const raw = digits || code.replace(/[^\w-]/g, '');
+  if (!raw) return '';
+  return raw.length > 13 ? raw.slice(-13) : raw;
+}
+
+function lineTotal(price: number, discountPct: number, qty = 1): number {
+  return Math.round(price * qty * (1 - discountPct / 100) * 100) / 100;
+}
 
 export default function SalesScreen({
   employees,
@@ -28,12 +40,14 @@ export default function SalesScreen({
   selectedDate,
   isSent,
   onSubmit,
+  initialBarcode,
+  onInitialBarcodeConsumed,
 }: Props) {
   const [employeeId, setEmployeeId] = useState(selectedEmployeeId);
   const [barcode, setBarcode] = useState('');
   const [price, setPrice] = useState('');
+  const [discount, setDiscount] = useState(0);
   const [items, setItems] = useState<SalesItem[]>([]);
-  const [activeField, setActiveField] = useState<Field>('barcode');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
   const [reviewing, setReviewing] = useState(false);
@@ -41,11 +55,15 @@ export default function SalesScreen({
   const [mismatch, setMismatch] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const barcodeInputRef = useRef<HTMLInputElement>(null);
+  const priceInputRef = useRef<HTMLInputElement>(null);
+  const confirmInputRef = useRef<HTMLInputElement>(null);
 
   const focusBarcode = () => {
-    setActiveField('barcode');
-    // Defer so focus wins after button clicks / state updates
     requestAnimationFrame(() => barcodeInputRef.current?.focus());
+  };
+
+  const focusPrice = () => {
+    requestAnimationFrame(() => priceInputRef.current?.focus());
   };
 
   useEffect(() => {
@@ -53,28 +71,47 @@ export default function SalesScreen({
     setEditingId(null);
     setBarcode('');
     setPrice('');
-    setActiveField('barcode');
+    setDiscount(0);
     setReviewing(false);
     setManualTotal('');
     setItems(existingEntry?.items ?? []);
-    requestAnimationFrame(() => barcodeInputRef.current?.focus());
+    focusBarcode();
   }, [existingEntry?.id, selectedEmployeeId, selectedDate]);
+
+  const flash = (t: string) => {
+    setMsg(t);
+    setTimeout(() => setMsg(''), 1800);
+  };
+
+  useEffect(() => {
+    if (!initialBarcode) return;
+    const next = normalizeBarcode(initialBarcode);
+    if (!next || isSent) {
+      onInitialBarcodeConsumed?.();
+      return;
+    }
+    setBarcode(next);
+    onInitialBarcodeConsumed?.();
+    flash(`Scanned ${padBarcode(next.replace(/\D/g, '') || next)}`);
+    focusPrice();
+  }, [initialBarcode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const applyScannedBarcode = (code: string) => {
     if (isSent || reviewing || confirmOpen) return;
-    const digits = code.replace(/\D/g, '');
-    const raw = digits || code;
-    if (!raw) return;
-    const next = raw.length > 13 ? raw.slice(-13) : raw;
+    const next = normalizeBarcode(code);
+    if (!next) return;
     setBarcode(next);
-    setActiveField('price');
     flash(`Scanned ${padBarcode(next.replace(/\D/g, '') || next)}`);
+    focusPrice();
   };
 
   useHidBarcodeScanner(!isSent && !reviewing && !confirmOpen, applyScannedBarcode);
 
   const emp = employees.find((e) => e.id === employeeId);
   const grandTotal = items.reduce((s, i) => s + i.lineTotal, 0);
+  const priceNum = parseFloat(price);
+  const previewTotal =
+    !Number.isNaN(priceNum) && priceNum > 0 ? lineTotal(priceNum, discount) : null;
   const modified =
     existingEntry != null
       ? JSON.stringify(items) !== JSON.stringify(existingEntry.items)
@@ -107,54 +144,27 @@ export default function SalesScreen({
     onEmployeeChange(id);
   };
 
-  const onKeypad = (next: string) => {
-    if (activeField === 'barcode') {
-      const dig = next.replace(/[^\d]/g, '');
-      if (dig.length > 13) {
-        setBarcode(dig.slice(0, 13));
-        setActiveField('price');
-        setPrice(dig.slice(13).slice(0, 10));
-        return;
-      }
-      setBarcode(dig);
-      return;
-    }
-    if (activeField === 'price') {
-      setPrice(next.slice(0, 10));
-      return;
-    }
-    setManualTotal(next.slice(0, 10));
-  };
-
-  const keypadVal =
-    activeField === 'barcode' ? barcode : activeField === 'price' ? price : manualTotal;
-
-  const flash = (t: string) => {
-    setMsg(t);
-    setTimeout(() => setMsg(''), 1800);
-  };
-
   const addItem = () => {
     if (isSent) return flash('Invoice already sent');
     const p = parseFloat(price);
-    if (!barcode || Number.isNaN(p) || p <= 0) return flash('Invalid barcode / price');
+    if (!barcode || Number.isNaN(p) || p <= 0) return flash('Scan barcode, then enter price');
     const item: SalesItem = {
       id: editingId || genId(),
       barcode: padBarcode(barcode),
       price: p,
-      discount: 0,
+      discount,
       quantity: 1,
-      lineTotal: Math.round(p * 100) / 100,
+      lineTotal: lineTotal(p, discount),
     };
     const next = editingId ? items.map((i) => (i.id === editingId ? item : i)) : [...items, item];
     setItems(next);
     onSubmit(draft(next));
     setBarcode('');
     setPrice('');
+    setDiscount(0);
     setEditingId(null);
-    setActiveField('barcode');
     flash(editingId ? 'Item updated' : 'Item added');
-    requestAnimationFrame(() => barcodeInputRef.current?.focus());
+    focusBarcode();
   };
 
   const removeItem = (id: string) => {
@@ -165,6 +175,7 @@ export default function SalesScreen({
       setEditingId(null);
       setBarcode('');
       setPrice('');
+      setDiscount(0);
     }
     if (next.length > 0) onSubmit(draft(next));
   };
@@ -174,6 +185,7 @@ export default function SalesScreen({
     setEditingId(item.id);
     setBarcode(item.barcode.replace(/^0+/, '') || '0');
     setPrice(String(item.price));
+    setDiscount(item.discount === 10 || item.discount === 20 ? item.discount : 0);
     focusBarcode();
   };
 
@@ -185,9 +197,9 @@ export default function SalesScreen({
       return;
     }
     setReviewing(true);
-    setActiveField('confirm');
     setManualTotal('');
     setMismatch(false);
+    requestAnimationFrame(() => confirmInputRef.current?.focus());
   };
 
   const doClose = () => {
@@ -201,8 +213,8 @@ export default function SalesScreen({
     setConfirmOpen(false);
     setReviewing(false);
     setManualTotal('');
-    setActiveField('barcode');
     flash('Sale closed');
+    focusBarcode();
   };
 
   const trySubmit = () => {
@@ -217,7 +229,7 @@ export default function SalesScreen({
   };
 
   return (
-    <div className="mx-auto grid max-w-5xl gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
+    <div className="mx-auto max-w-2xl space-y-4">
       <section className="card space-y-4 p-4 sm:p-5">
         {isSent && (
           <div className="chip bg-mint-dim text-mint">Invoice sent — read only</div>
@@ -227,7 +239,9 @@ export default function SalesScreen({
         )}
 
         <label className="block space-y-1.5">
-          <span className="text-xs font-semibold uppercase tracking-wide text-ash">Salesman</span>
+          <span className="text-xs font-semibold uppercase tracking-wide text-ash">
+            Promo staff
+          </span>
           <select
             className="field"
             value={employeeId}
@@ -236,7 +250,7 @@ export default function SalesScreen({
           >
             {employees.map((e) => (
               <option key={e.id} value={e.id}>
-                {e.name}
+                {e.promoCode ? `${e.promoCode} · ${e.name}` : e.name}
               </option>
             ))}
           </select>
@@ -247,56 +261,89 @@ export default function SalesScreen({
             {!isSent && (
               <div className="flex items-center gap-2 rounded-xl border border-cyan/25 bg-cyan-dim/25 px-3 py-2 text-xs text-cyan">
                 <ScanBarcode size={16} className="shrink-0" />
-                <span>
-                  USB / Bluetooth scanner ready — click barcode field, then scan (or type + Enter)
-                </span>
+                <span>Scan barcode (keyboard), type price, pick discount — phone or PC keyboard.</span>
               </div>
             )}
 
-            <div className="grid gap-2 sm:grid-cols-2">
-              <label
-                className={`rounded-xl border px-3 py-2.5 text-left transition ${
-                  activeField === 'barcode'
-                    ? 'border-cyan/50 bg-cyan-dim/40 shadow-glow'
-                    : 'border-line bg-ink-soft'
-                }`}
-              >
-                <div className="text-[11px] uppercase text-ash">Barcode</div>
+            <label className="block rounded-xl border border-cyan/40 bg-cyan-dim/30 px-3 py-2.5 shadow-glow">
+              <div className="text-[11px] uppercase text-ash">Barcode</div>
+              <input
+                ref={barcodeInputRef}
+                data-scanner="barcode"
+                inputMode="text"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                disabled={isSent}
+                value={barcode}
+                placeholder="Scan or type…"
+                onChange={(e) => setBarcode(e.target.value.replace(/\D/g, '').slice(0, 13))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (barcode.length >= 4) focusPrice();
+                  }
+                }}
+                className="mt-1 w-full bg-transparent font-mono text-base text-mint outline-none placeholder:text-ash"
+              />
+            </label>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="rounded-xl border border-line bg-ink-soft px-3 py-2.5">
+                <div className="text-[11px] uppercase text-ash">Price</div>
                 <input
-                  ref={barcodeInputRef}
-                  data-scanner="barcode"
-                  inputMode="numeric"
+                  ref={priceInputRef}
+                  inputMode="decimal"
                   autoComplete="off"
-                  autoCorrect="off"
-                  spellCheck={false}
                   disabled={isSent}
-                  value={barcode}
-                  placeholder="Scan or type…"
-                  onFocus={() => setActiveField('barcode')}
+                  value={price}
+                  placeholder="0.00"
                   onChange={(e) => {
-                    const dig = e.target.value.replace(/\D/g, '').slice(0, 13);
-                    setBarcode(dig);
-                    setActiveField('barcode');
+                    const v = e.target.value.replace(/[^\d.]/g, '');
+                    const parts = v.split('.');
+                    const clean =
+                      parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : v;
+                    setPrice(clean.slice(0, 10));
                   }}
-                  className="mt-1 w-full bg-transparent font-mono text-sm text-mint outline-none placeholder:text-ash"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addItem();
+                    }
+                  }}
+                  className="mt-1 w-full bg-transparent font-mono text-base text-mint outline-none placeholder:text-ash"
                 />
               </label>
 
-              <button
-                type="button"
-                disabled={isSent}
-                onClick={() => setActiveField('price')}
-                className={`rounded-xl border px-3 py-3 text-left transition ${
-                  activeField === 'price'
-                    ? 'border-cyan/50 bg-cyan-dim/40'
-                    : 'border-line bg-ink-soft'
-                }`}
-              >
-                <div className="text-[11px] uppercase text-ash">Price</div>
-                <div className="mt-1 truncate font-mono text-sm text-mint">
-                  {price ? `₱${price}` : '—'}
+              <div className="rounded-xl border border-line bg-ink-soft px-3 py-2.5">
+                <div className="text-[11px] uppercase text-ash">Discount</div>
+                <div className="mt-2 flex gap-2">
+                  {DISCOUNTS.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      disabled={isSent}
+                      onClick={() => setDiscount(d)}
+                      className={`flex-1 rounded-lg py-2 text-sm font-bold transition ${
+                        discount === d
+                          ? 'bg-ember/25 text-sun border border-ember/50'
+                          : 'bg-panel-2 text-mist border border-line hover:text-white'
+                      }`}
+                    >
+                      {d}%
+                    </button>
+                  ))}
                 </div>
-              </button>
+                {previewTotal != null && (
+                  <p className="mt-2 text-xs text-mist">
+                    Line total:{' '}
+                    <span className="font-mono text-sun">{peso(previewTotal)}</span>
+                    {discount > 0 && (
+                      <span className="text-coral"> (−{discount}%)</span>
+                    )}
+                  </p>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -311,6 +358,7 @@ export default function SalesScreen({
                     setEditingId(null);
                     setBarcode('');
                     setPrice('');
+                    setDiscount(0);
                     focusBarcode();
                   }}
                 >
@@ -331,21 +379,39 @@ export default function SalesScreen({
           <div className="space-y-3 rounded-xl border border-line bg-ink-soft p-3">
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold text-white">Confirm total</h3>
-              <button type="button" className="btn-ghost !py-1.5 !text-xs" onClick={() => setReviewing(false)}>
+              <button
+                type="button"
+                className="btn-ghost !py-1.5 !text-xs"
+                onClick={() => {
+                  setReviewing(false);
+                  focusBarcode();
+                }}
+              >
                 Back
               </button>
             </div>
             <p className="text-2xl font-bold text-sun">{peso(grandTotal)}</p>
-            <button
-              type="button"
-              onClick={() => setActiveField('confirm')}
-              className={`w-full rounded-xl border px-3 py-3 text-left ${
-                activeField === 'confirm' ? 'border-cyan/50 bg-cyan-dim/40' : 'border-line'
-              }`}
-            >
-              <div className="text-[11px] uppercase text-ash">Enter same total</div>
-              <div className="mt-1 font-mono text-mint">{manualTotal || '—'}</div>
-            </button>
+            <label className="block rounded-xl border border-cyan/40 bg-cyan-dim/20 px-3 py-3">
+              <div className="text-[11px] uppercase text-ash">Type the same total</div>
+              <input
+                ref={confirmInputRef}
+                inputMode="decimal"
+                autoComplete="off"
+                value={manualTotal}
+                placeholder="0.00"
+                onChange={(e) => {
+                  const v = e.target.value.replace(/[^\d.]/g, '');
+                  setManualTotal(v.slice(0, 10));
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    trySubmit();
+                  }
+                }}
+                className="mt-1 w-full bg-transparent font-mono text-lg text-mint outline-none"
+              />
+            </label>
             {mismatch && (
               <p className="flex items-center gap-1 text-sm text-coral">
                 <AlertTriangle size={14} /> System and manual totals must match
@@ -367,7 +433,7 @@ export default function SalesScreen({
           </div>
           {items.length === 0 ? (
             <p className="px-3 py-8 text-center text-sm text-ash">
-              Scan barcode with your USB scanner, then enter price
+              Scan barcode, enter price, choose 0% / 10% / 20% discount
             </p>
           ) : (
             <ul className="divide-y divide-line/60">
@@ -375,7 +441,14 @@ export default function SalesScreen({
                 <li key={item.id} className="flex items-center gap-2 px-3 py-2.5">
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-mono text-sm text-mint">{item.barcode}</div>
-                    <div className="text-xs text-mist">{peso(item.price)}</div>
+                    <div className="text-xs text-mist">
+                      {peso(item.price)}
+                      {item.discount > 0 && (
+                        <span className="text-coral"> −{item.discount}%</span>
+                      )}
+                      {' · '}
+                      <span className="text-sun">{peso(item.lineTotal)}</span>
+                    </div>
                   </div>
                   {!isSent && !reviewing && (
                     <div className="flex gap-1">
@@ -393,18 +466,6 @@ export default function SalesScreen({
           )}
         </div>
       </section>
-
-      <aside className="card h-fit p-4 lg:sticky lg:top-20">
-        <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-ash">
-          Keypad · {activeField}
-        </p>
-        <Keypad
-          value={keypadVal}
-          onChange={onKeypad}
-          maxLen={activeField === 'barcode' ? 13 : 10}
-          decimal={activeField !== 'barcode'}
-        />
-      </aside>
 
       {confirmOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/80 p-4 backdrop-blur-sm">

@@ -34,8 +34,17 @@ Data is stored in **browser localStorage** (`se_web_v1_*`).
 1. Unlock with system PIN  
 2. **Sales** — barcode → price → add items → review & close (manual total must match)  
 3. **Dash** — cash reconcile per salesman  
-4. **Email** (master PIN) — preview pending invoice → send (CSV + mailto if no `/api/send-invoice`)  
+4. **Email** (master PIN) — preview pending → SMTP + CSV attachment (same as device)  
 5. **Settings** (master PIN) — Invoice / People / Device tabs  
+
+## Invoice email (device parity)
+
+Same as JC3248: Settings hold **sender**, **recipient**, and **Gmail App Password**; Send attaches `daily_sales.csv` over SMTP (free Gmail — no paid mail API).
+
+- **Local:** `npm run dev` — Vite serves `/api/send-invoice` (no separate `npm run server` needed)
+- **Production (Vercel):** serverless `api/send-invoice.js` on the same deploy
+
+After code changes, **redeploy** so the live site gets the API route.
 
 ## Deploy on Vercel
 
@@ -56,16 +65,96 @@ Root `vercel.json` already points install/build/output to `webapp_salesEntry`. P
 
 ### After deploy
 
-Open the new deployment URL (hard refresh). Default PINs: system `1234`, master `9999`.
+1. Push/redeploy so **`/api/send-invoice`** exists (test: open `https://YOUR-APP.vercel.app/api/send-invoice` — should return JSON `ok: true`)
+2. Vercel → Project → **Settings → Environment Variables**: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`
+3. Prefer **Root Directory** = `webapp_salesEntry` (Option A) so the API routes deploy with the app
+4. Hard refresh the live URL
+
+Default PINs after seed: system `1234`, master `9999`.
+
+## Supabase setup (multi-store, manager sign-in)
+
+Device keeps data on **SD card**. This web app keeps data on **Supabase** (secured with Auth + RLS).
+
+### Locked decisions
+
+| Item | Choice |
+|------|--------|
+| Stores | Multi-store |
+| Login | Manager only — **sign-in**, no sign-up UI |
+| Desk locks | System + master PIN kept (hashed in DB) |
+| Invoice | SMTP + CSV via Vercel `/api` + Gmail App Password (free) |
+
+### 1. Create project
+
+1. New Supabase project  
+2. **Authentication → Providers → Email** enabled  
+3. Disable public sign-ups if available (or just never expose a sign-up page — we already don’t)  
+4. **Authentication → Users → Add user** (manager email + password)
+
+### 2. Run SQL
+
+Open **SQL Editor** → paste and run:
+
+`webapp_salesEntry/supabase/schema.sql`
+
+If unlock shows `function crypt(text, text) does not exist`, run also:
+
+`webapp_salesEntry/supabase/fix_pgcrypto.sql`
+
+For per-promo codes on existing DBs, also run:
+
+`webapp_salesEntry/supabase/migrate_employee_promo_code.sql`
+
+For SMTP App Password (device-parity email), also run:
+
+`webapp_salesEntry/supabase/migrate_smtp_app_password.sql`
+
+**Codes:** Store code = general (Invoice). Promo code = per salesman (People). CSV columns: `StoreCode`, `PromoCode`.
+
+### 3. Seed a store (edit UUID)
+
+After creating the Auth user, copy their **User UID**, then run the commented `do $$ ... $$` block at the bottom of `schema.sql` (replace `USER_UUID_HERE`).
+
+Default PINs after seed: system `1234`, master `9999`.
+
+### 4. Env
+
+```bash
+cp .env.example .env
+```
+
+Fill from **Project Settings → API**:
+
+- `VITE_SUPABASE_URL`
+- `VITE_SUPABASE_ANON_KEY` (anon/public — never service role)
+
+### 5. Run
+
+```bash
+npm install
+npm run dev
+```
+
+Sign in → pick store → system PIN → desk app.
+
+### Security notes
+
+- RLS: managers only see stores in `store_members`  
+- PIN verify / change via `verify_store_pin` / `set_store_pins` (bcrypt)  
+- No service role key in the frontend  
+- Add more stores/managers with SQL inserts into `stores` + `store_members` + `store_settings` + `employees`
 
 ## Barcode scanner (USB / Bluetooth)
 
-Most handheld scanners work as a **keyboard**: they type the code then press Enter.
+Scanner acts like a **keyboard** on phone and PC — no on-screen keypad, no GM65 programming for the web app.
 
-1. Open **Sales**
-2. Click / tap the **Barcode** field (it auto-focuses)
-3. Scan — the code appears, then focus moves to **Price**
-4. Enter price on the keypad → **Add item**
+1. **Sales** — scan barcode → type price → pick **0% / 10% / 20%** discount → Add item  
+2. **Dash** — scan jumps to Sales; type cash amount on keyboard for reconcile  
 
-Works even if focus is on the keypad/buttons (HID burst capture). Use keyboard (HID) mode on the scanner — not serial/COM-only mode.
+## Discount
+
+Same as JC3248 desk: **0%**, **10%**, or **20%** per line. Line total = price × (1 − discount/100).
+
+
 

@@ -1,10 +1,11 @@
 import { Download, Send } from 'lucide-react';
-import type { SalesEntry } from '../types';
+import type { AppSettings, SalesEntry } from '../types';
 import { buildInvoiceReviewRows } from '../lib/invoiceEmail';
-import { generateSalesCSV, downloadText } from '../lib/storage';
+import { generateSalesCSV, downloadText, resolvePromoCode } from '../lib/storage';
 
 interface Props {
   pending: SalesEntry[];
+  settings: AppSettings;
   sending: boolean;
   message: string;
   onSend: () => void;
@@ -14,13 +15,26 @@ interface Props {
 const peso = (n: number) =>
   `₱${n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-export default function EmailScreen({ pending, sending, message, onSend, onClose }: Props) {
+export default function EmailScreen({
+  pending,
+  settings,
+  sending,
+  message,
+  onSend,
+  onClose,
+}: Props) {
   const rows = buildInvoiceReviewRows(pending);
 
   const download = () => {
     if (pending.length === 0) return;
     const dates = [...new Set(pending.map((e) => e.date))].sort().join('_');
-    downloadText(`sales_invoice_${dates || 'export'}.csv`, generateSalesCSV(pending));
+    downloadText(
+      `sales_invoice_${dates || 'export'}.csv`,
+      generateSalesCSV(pending, {
+        storeCode: settings.storeCode,
+        employees: settings.employees,
+      })
+    );
   };
 
   return (
@@ -29,7 +43,7 @@ export default function EmailScreen({ pending, sending, message, onSend, onClose
         <div>
           <h2 className="font-display text-xl font-bold text-white">Invoice email</h2>
           <p className="text-sm text-mist">
-            Closed + cash-matched sales ready to send ({pending.length})
+            Closed + cash-matched sales → SMTP with CSV (same as device) ({pending.length})
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -61,6 +75,8 @@ export default function EmailScreen({ pending, sending, message, onSend, onClose
             <thead className="bg-panel-2 text-xs uppercase text-ash">
               <tr>
                 <th className="px-3 py-2.5">Date</th>
+                <th className="px-3 py-2.5">Store</th>
+                <th className="px-3 py-2.5">Promo</th>
                 <th className="px-3 py-2.5">Salesman</th>
                 <th className="px-3 py-2.5">Barcode</th>
                 <th className="px-3 py-2.5 text-right">Price</th>
@@ -74,6 +90,10 @@ export default function EmailScreen({ pending, sending, message, onSend, onClose
               {rows.map((r, i) => (
                 <tr key={`${r.entry.id}-${r.item.id}-${i}`} className="border-t border-line/60">
                   <td className="px-3 py-2 text-mist">{r.entry.date}</td>
+                  <td className="px-3 py-2 font-mono text-xs text-mist">{settings.storeCode || '—'}</td>
+                  <td className="px-3 py-2 font-mono text-xs text-cyan">
+                    {resolvePromoCode(r.entry, settings.employees) || '—'}
+                  </td>
                   <td className="px-3 py-2 text-mint">{r.entry.employeeName}</td>
                   <td className="px-3 py-2 font-mono text-xs text-white">{r.barcodeDisplay}</td>
                   <td className="px-3 py-2 text-right font-mono">{r.item.price.toFixed(2)}</td>

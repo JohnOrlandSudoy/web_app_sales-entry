@@ -10,8 +10,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   systemPin: '1234',
   masterPin: '9999',
   employees: [
-    { id: '1', name: 'John' },
-    { id: '2', name: 'Howard' },
+    { id: '1', promoCode: '18897', name: 'John' },
+    { id: '2', promoCode: '18898', name: 'Howard Lee' },
   ],
   sentDates: [],
   sentSalesKeys: [],
@@ -33,7 +33,19 @@ export function loadSettings(): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...p,
-    employees: p.employees ?? DEFAULT_SETTINGS.employees,
+    employees: (p.employees ?? DEFAULT_SETTINGS.employees).map((e) => {
+      const emp = e as { id: string; name: string; promoCode?: string };
+      let promoCode = (emp.promoCode ?? '').trim();
+      let name = emp.name;
+      if (!promoCode) {
+        const us = name.indexOf('_');
+        if (us > 0) {
+          promoCode = name.slice(0, us);
+          name = name.slice(us + 1);
+        }
+      }
+      return { id: emp.id, promoCode, name };
+    }),
     sentDates: p.sentDates ?? [],
     sentSalesKeys: p.sentSalesKeys ?? [],
     promoHeadName: p.promoHeadName?.trim() || DEFAULT_SETTINGS.promoHeadName,
@@ -90,7 +102,8 @@ export function saveReconciliation(recs: CashReconciliation[]) {
 }
 
 export function genId(): string {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
 }
 
 export function padBarcode(input: string): string {
@@ -160,9 +173,33 @@ export function buildWeekRecords(entries: SalesEntry[]): WeekRecord[] {
     .sort((a, b) => b.weekKey.localeCompare(a.weekKey));
 }
 
-export function generateSalesCSV(entries: SalesEntry[]): string {
+function csvTextField(value: string): string {
+  if (value.includes(',') || value.includes('"') || value.includes('\n')) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+/** Resolve per-promo code for a sale row (employees map, else legacy name "code_Name"). */
+export function resolvePromoCode(
+  entry: SalesEntry,
+  employees: { id: string; promoCode?: string; name: string }[]
+): string {
+  const emp = employees.find((e) => e.id === entry.employeeId);
+  if (emp?.promoCode?.trim()) return emp.promoCode.trim();
+  const i = entry.employeeName.indexOf('_');
+  if (i > 0) return entry.employeeName.slice(0, i);
+  return '';
+}
+
+export function generateSalesCSV(
+  entries: SalesEntry[],
+  opts?: { storeCode?: string; employees?: { id: string; promoCode?: string; name: string }[] }
+): string {
+  const storeCode = opts?.storeCode?.trim() ?? '';
+  const employees = opts?.employees ?? [];
   const header =
-    'Date,Salesman,Barcode,Price,Qty,LineTotal,TotQty,SysTotal,Manual\n';
+    'Date,StoreCode,PromoCode,Salesman,Barcode,Price,Qty,LineTotal,TotQty,SysTotal,Manual\n';
   const flat = entries.flatMap((entry) => {
     const lastIdx = entry.items.length - 1;
     return entry.items.map((item, itemIdx) => ({
@@ -193,11 +230,8 @@ export function generateSalesCSV(entries: SalesEntry[]): string {
       : '';
     const sysTotal = r.isLastInSale ? r.entry.grandTotal.toFixed(2) : '';
     const manual = r.isLastInSale ? (r.entry.manualTotal ?? 0).toFixed(2) : '';
-    const name =
-      r.entry.employeeName.includes(',') || r.entry.employeeName.includes('"')
-        ? `"${r.entry.employeeName.replace(/"/g, '""')}"`
-        : r.entry.employeeName;
-    return `${r.entry.date},${name},${csvBarcodeField(r.item.barcode)},${r.item.price},${r.item.quantity},${r.item.lineTotal},${totQty},${sysTotal},${manual}`;
+    const promo = resolvePromoCode(r.entry, employees);
+    return `${r.entry.date},${csvTextField(storeCode)},${csvTextField(promo)},${csvTextField(r.entry.employeeName)},${csvBarcodeField(r.item.barcode)},${r.item.price},${r.item.quantity},${r.item.lineTotal},${totQty},${sysTotal},${manual}`;
   });
   return header + rows.join('\n') + (rows.length ? '\n' : '');
 }

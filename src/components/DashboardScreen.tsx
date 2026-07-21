@@ -1,8 +1,8 @@
-import { useState } from 'react';
-import { CheckCircle2, XCircle, List } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { CheckCircle2, XCircle, List, ScanBarcode } from 'lucide-react';
 import type { CashReconciliation, Employee, SalesEntry } from '../types';
 import { salesSentKey } from '../lib/storage';
-import Keypad from './Keypad';
+import { useHidBarcodeScanner } from '../hooks/useHidBarcodeScanner';
 
 interface Props {
   entries: SalesEntry[];
@@ -13,6 +13,8 @@ interface Props {
   isDayFullySent: boolean;
   onReconcile: (rec: CashReconciliation) => void;
   onGoToSales: (employeeId: string) => void;
+  /** Scan on Dash → open Sales with this barcode (scanner = keyboard) */
+  onScanToSales: (barcode: string) => void;
 }
 
 const peso = (n: number) =>
@@ -27,11 +29,19 @@ export default function DashboardScreen({
   isDayFullySent,
   onReconcile,
   onGoToSales,
+  onScanToSales,
 }: Props) {
   const sent = new Set(sentSalesKeys);
   const [cashInput, setCashInput] = useState('');
   const [selectedEmp, setSelectedEmp] = useState('');
   const [viewEmp, setViewEmp] = useState<string | null>(null);
+  const cashRef = useRef<HTMLInputElement>(null);
+
+  useHidBarcodeScanner(!viewEmp, (code) => {
+    // Don't steal cash typing bursts that are short decimals
+    if (/^\d{1,3}(\.\d*)?$/.test(code) && code.length < 6) return;
+    onScanToSales(code);
+  });
 
   const today = entries.filter((e) => e.date === selectedDate);
 
@@ -77,7 +87,7 @@ export default function DashboardScreen({
   };
 
   return (
-    <div className="mx-auto grid max-w-5xl gap-4 lg:grid-cols-[minmax(0,1.4fr)_300px]">
+    <div className="mx-auto max-w-5xl space-y-4">
       <section className="card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
           <h2 className="font-display text-lg font-bold text-white">Daily summary</h2>
@@ -86,8 +96,15 @@ export default function DashboardScreen({
           )}
         </div>
 
+        <div className="mx-3 mt-3 flex items-center gap-2 rounded-xl border border-cyan/25 bg-cyan-dim/25 px-3 py-2 text-xs text-cyan md:mx-4">
+          <ScanBarcode size={16} className="shrink-0" />
+          <span>
+            Scanner = keyboard — scan any barcode here to jump to Sales (no programming needed).
+          </span>
+        </div>
+
         {/* Mobile cards */}
-        <div className="space-y-2 p-3 md:hidden">
+        <div className="mt-3 space-y-2 p-3 md:hidden">
           {summary.map((s) => (
             <div key={s.id} className="rounded-xl border border-line bg-ink-soft p-3">
               <div className="flex items-start justify-between gap-2">
@@ -211,7 +228,7 @@ export default function DashboardScreen({
         </div>
       </section>
 
-      <aside className="card h-fit space-y-3 p-4 lg:sticky lg:top-20">
+      <section className="card space-y-3 p-4 sm:p-5 sm:max-w-md">
         <h3 className="font-display font-bold text-white">Cash reconcile</h3>
         <select
           className="field"
@@ -227,14 +244,34 @@ export default function DashboardScreen({
               </option>
             ))}
         </select>
-        <button
-          type="button"
-          className="field text-left font-mono text-mint"
-          onClick={() => undefined}
-        >
-          Cash: {cashInput || '—'}
-        </button>
-        <Keypad value={cashInput} onChange={setCashInput} maxLen={10} decimal />
+        <label className="block space-y-1.5">
+          <span className="text-xs font-semibold uppercase tracking-wide text-ash">
+            Actual cash (type on keyboard)
+          </span>
+          <input
+            ref={cashRef}
+            className="field font-mono text-mint"
+            inputMode="decimal"
+            autoComplete="off"
+            placeholder="0.00"
+            value={cashInput}
+            onChange={(e) => {
+              const v = e.target.value.replace(/[^\d.]/g, '');
+              if (v.length >= 8 && !v.includes('.')) {
+                setCashInput('');
+                onScanToSales(v);
+                return;
+              }
+              setCashInput(v.slice(0, 10));
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                reconcile();
+              }
+            }}
+          />
+        </label>
         <button
           type="button"
           className="btn-success w-full"
@@ -243,7 +280,7 @@ export default function DashboardScreen({
         >
           Match cash
         </button>
-      </aside>
+      </section>
 
       {view && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/80 p-0 backdrop-blur-sm sm:items-center sm:p-4">
@@ -260,9 +297,14 @@ export default function DashboardScreen({
               <ul className="divide-y divide-line">
                 {view.entries.flatMap((e) =>
                   e.items.map((item) => (
-                    <li key={item.id} className="flex justify-between py-2 text-sm">
-                      <span className="font-mono text-mint">{item.barcode}</span>
-                      <span className="text-sun">{peso(item.lineTotal)}</span>
+                    <li key={item.id} className="flex justify-between gap-2 py-2 text-sm">
+                      <div className="min-w-0">
+                        <div className="font-mono text-mint">{item.barcode}</div>
+                        {item.discount > 0 && (
+                          <div className="text-xs text-coral">−{item.discount}% off</div>
+                        )}
+                      </div>
+                      <span className="shrink-0 text-sun">{peso(item.lineTotal)}</span>
                     </li>
                   ))
                 )}

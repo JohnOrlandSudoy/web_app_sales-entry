@@ -1,5 +1,5 @@
 import type { AppSettings, SalesEntry } from '../types';
-import { generateSalesCSV, padBarcode, downloadText } from './storage';
+import { generateSalesCSV, padBarcode } from './storage';
 
 export function buildInvoiceReviewRows(entries: SalesEntry[]) {
   const rows = entries.flatMap((entry) => {
@@ -36,47 +36,81 @@ export function buildInvoiceReviewRows(entries: SalesEntry[]) {
   }));
 }
 
-/** Web: download CSV (+ optional mailto). Real SMTP needs a backend like the root app. */
+/**
+ * Same approach as device (`app_mail.cpp`):
+ * SMTP send with CSV attachment using Settings sender / app password / recipient.
+ * Local: Vite middleware. Production: Vercel `/api/send-invoice` (free Gmail SMTP).
+ */
 export async function sendInvoiceEmail(
   settings: AppSettings,
   entries: SalesEntry[]
-): Promise<{ ok: true; mode: 'csv' | 'api' } | { ok: false; error: string }> {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   const to = settings.recipientEmail?.trim();
+  const from = settings.senderEmail?.trim();
+  const smtpPass = (settings.smtpAppPassword ?? '').replace(/\s+/g, '').trim();
+
+  if (!from) {
+    return { ok: false, error: 'Set sender email in Settings.' };
+  }
+  if (!smtpPass) {
+    return { ok: false, error: 'Set Gmail App Password in Settings (same as device).' };
+  }
   if (!to) {
-    return { ok: false, error: 'Set invoice recipient email in Settings first.' };
+    return { ok: false, error: 'Set recipient email in Settings.' };
   }
   if (entries.length === 0) {
-    return { ok: false, error: 'No pending invoice rows.' };
+    return { ok: false, error: 'Nothing ready to email.' };
   }
 
+  const csv = generateSalesCSV(entries, {
+    storeCode: settings.storeCode,
+    employees: settings.employees,
+  });
+
+  let res: Response;
   try {
-    const res = await fetch('/api/send-invoice', {
+    res = await fetch('/api/send-invoice', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         to,
-        from: settings.senderEmail?.trim() || undefined,
+        from,
+        smtpPass,
+        subject: 'Daily Sales Invoice (CSV)',
+        text: 'Daily sales invoice attached as CSV.',
+        csv,
+        csvFilename: 'daily_sales.csv',
         promoHeadName: settings.promoHeadName,
-        subject: `Daily Sales Invoice — ${settings.promoHeadName}`,
-        csv: generateSalesCSV(entries),
       }),
     });
-    if (res.ok) {
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
-      if (data.ok !== false) return { ok: true, mode: 'api' };
-    }
   } catch {
-    /* fall through to CSV download */
+    return {
+      ok: false,
+      error: 'Cannot reach /api/send-invoice. Redeploy the web app (Vercel API) or restart npm run dev.',
+    };
   }
 
-  const dates = [...new Set(entries.map((e) => e.date))].sort().join('_');
-  downloadText(`sales_invoice_${dates || 'export'}.csv`, generateSalesCSV(entries));
+  const raw = await res.text();
+  let data: { ok?: boolean; error?: string } = {};
+  try {
+    data = JSON.parse(raw) as { ok?: boolean; error?: string };
+  } catch {
+    if (res.status === 404 || res.status === 500 || res.status === 502 || res.status === 504) {
+      return {
+        ok: false,
+        error:
+          'Email API missing on this deploy. Push latest code and redeploy Vercel (needs /api/send-invoice).',
+      };
+    }
+    return { ok: false, error: `Email server error (${res.status})` };
+  }
 
-  const subject = encodeURIComponent(`Daily Sales Invoice — ${settings.promoHeadName}`);
-  const body = encodeURIComponent(
-    `Please find the attached / downloaded CSV for daily sales.\nPromo head: ${settings.promoHeadName}\nStore: ${settings.storeCode || '—'}\nPromo: ${settings.promoCode || '—'}`
-  );
-  window.open(`mailto:${to}?subject=${subject}&body=${body}`, '_blank');
+  if (!res.ok || !data.ok) {
+    return {
+      ok: false,
+      error: data.error || `Email server error (${res.status})`,
+    };
+  }
 
-  return { ok: true, mode: 'csv' };
+  return { ok: true };
 }
